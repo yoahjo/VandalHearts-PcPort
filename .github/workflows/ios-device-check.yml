@@ -1,0 +1,157 @@
+name: iOS device check
+on:
+  push:
+    branches: [ios-device-check]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Build independent iPhone diagnostic
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p Payload/DeviceCheck.app
+          cat > main.swift <<'SWIFT'
+          import UIKit
+          import AVFoundation
+          
+          @main
+          final class AppDelegate: UIResponder, UIApplicationDelegate {
+              var window: UIWindow?
+              func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+                  let window = UIWindow(frame: UIScreen.main.bounds)
+                  window.rootViewController = TestController()
+                  window.makeKeyAndVisible()
+                  self.window = window
+                  return true
+              }
+          }
+          
+          final class TestController: UIViewController {
+              private let status = UILabel()
+              private let tile = UIView()
+              private var taps = 0
+              private var player: AVAudioPlayer?
+              override func viewDidLoad() {
+                  super.viewDidLoad()
+                  view.backgroundColor = UIColor(red: 0.06, green: 0.09, blue: 0.14, alpha: 1)
+                  let title = UILabel()
+                  title.text = "iOS 구동 테스트"
+                  title.font = .boldSystemFont(ofSize: 29)
+                  title.textColor = .white
+                  let desc = UILabel()
+                  desc.text = "독립 진단 빌드 0.1\n설치 · 한글 · 터치 · 화면 · 오디오"
+                  desc.font = .systemFont(ofSize: 16)
+                  desc.textColor = .lightGray
+                  desc.numberOfLines = 0
+                  tile.backgroundColor = .systemTeal
+                  tile.layer.cornerRadius = 18
+                  tile.heightAnchor.constraint(equalToConstant: 88).isActive = true
+                  status.text = "앱 실행 성공 · 터치 0회"
+                  status.textColor = .white
+                  status.numberOfLines = 0
+                  let touch = action("터치 / 색상 전환", #selector(testTouch))
+                  let sound = action("테스트 소리 재생", #selector(testSound))
+                  let note = UILabel()
+                  note.text = "게임 실행 기능과 원본 게임 데이터는 포함되지 않습니다."
+                  note.font = .systemFont(ofSize: 13)
+                  note.textColor = .lightGray
+                  note.numberOfLines = 0
+                  let stack = UIStackView(arrangedSubviews: [title, desc, tile, touch, sound, status, note])
+                  stack.axis = .vertical
+                  stack.spacing = 16
+                  stack.translatesAutoresizingMaskIntoConstraints = false
+                  let scroll = UIScrollView()
+                  scroll.translatesAutoresizingMaskIntoConstraints = false
+                  view.addSubview(scroll)
+                  scroll.addSubview(stack)
+                  NSLayoutConstraint.activate([
+                      scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                      scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+                      scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+                      scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+                      stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 24),
+                      stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+                      stack.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 24),
+                      stack.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -24)
+                  ])
+              }
+              private func action(_ name: String, _ selector: Selector) -> UIButton {
+                  var config = UIButton.Configuration.filled()
+                  config.title = name
+                  config.baseBackgroundColor = .systemBlue
+                  config.cornerStyle = .large
+                  let button = UIButton(configuration: config)
+                  button.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
+                  button.addTarget(self, action: selector, for: .touchUpInside)
+                  return button
+              }
+              @objc private func testTouch() {
+                  taps += 1
+                  tile.backgroundColor = [UIColor.systemTeal, .systemIndigo, .systemOrange][taps % 3]
+                  status.text = "터치 입력 확인 · \(taps)회"
+              }
+              @objc private func testSound() {
+                  do {
+                      try AVAudioSession.sharedInstance().setCategory(.playback)
+                      try AVAudioSession.sharedInstance().setActive(true)
+                      guard let url = Bundle.main.url(forResource: "tone", withExtension: "wav") else { status.text = "오디오 파일 없음"; return }
+                      player = try AVAudioPlayer(contentsOf: url)
+                      status.text = player?.play() == true ? "소리 재생 요청 성공 · 직접 들리는지 확인" : "오디오 재생 실패"
+                  } catch { status.text = "오디오 오류: \(error.localizedDescription)" }
+              }
+          }
+          
+          SWIFT
+          python3 - <<'PYTHON'
+          import plistlib, wave, math, struct
+          from pathlib import Path
+          app = Path("Payload/DeviceCheck.app")
+          info = {
+              "CFBundleDevelopmentRegion": "ko",
+              "CFBundleDisplayName": "iOS 구동 테스트",
+              "CFBundleExecutable": "DeviceCheck",
+              "CFBundleIdentifier": "org.retrotest.devicecheck",
+              "CFBundleInfoDictionaryVersion": "6.0",
+              "CFBundleName": "DeviceCheck",
+              "CFBundlePackageType": "APPL",
+              "CFBundleShortVersionString": "0.1.0",
+              "CFBundleVersion": "1",
+              "MinimumOSVersion": "16.0",
+              "LSRequiresIPhoneOS": True,
+              "UIDeviceFamily": [1],
+              "UILaunchScreen": {},
+              "UISupportedInterfaceOrientations": [
+                  "UIInterfaceOrientationPortrait",
+                  "UIInterfaceOrientationLandscapeLeft",
+                  "UIInterfaceOrientationLandscapeRight"
+              ]
+          }
+          with (app/"Info.plist").open("wb") as f:
+              plistlib.dump(info, f)
+          with wave.open(str(app/"tone.wav"), "wb") as wav:
+              wav.setparams((1,2,44100,0,"NONE","not compressed"))
+              frames = bytearray()
+              for i in range(22050):
+                  t = i / 44100
+                  fade = min(1, t * 100, (0.5-t)*100)
+                  frames += struct.pack("<h", round(6500*fade*math.sin(2*math.pi*440*t)))
+              wav.writeframes(frames)
+          PYTHON
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos swiftc -parse-as-library -O -target arm64-apple-ios16.0 -sdk "$SDK" main.swift -o Payload/DeviceCheck.app/DeviceCheck
+          codesign --force --sign - Payload/DeviceCheck.app
+          plutil -lint Payload/DeviceCheck.app/Info.plist
+          xcrun vtool -show-build Payload/DeviceCheck.app/DeviceCheck
+          codesign --verify --strict Payload/DeviceCheck.app
+          zip -qry iOS_DeviceCheck_V0_1.ipa Payload
+          unzip -t iOS_DeviceCheck_V0_1.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iOS_DeviceCheck_V0_1
+          path: iOS_DeviceCheck_V0_1.ipa
+          if-no-files-found: error
